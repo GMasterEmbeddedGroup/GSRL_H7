@@ -25,12 +25,24 @@
  * @brief 电机基类
  * @note 该类不可实例化
  * @details 包含电机通用的通信、状态、控制器相关变量和方法
+ * @details 支持按电机选择经典CAN或CAN FD帧模式，仅支持FD的电机派生类开放该选项
  * @details 该类的派生类需实现以下方法：
  * - convertControllerOutputToMotorControlData 将控制器输出转换为电机控制CAN数据
  * - decodeCanRxMessage 从CAN接收到的数据中解析出电机反馈数据并检查电机是否在线
  */
 class Motor
 {
+public:
+    /**
+     * @brief CAN帧模式
+     * @note 仅支持CAN FD的电机可选择FD模式，其余电机保持CLASSIC
+     */
+    enum class CanFrameMode : uint8_t {
+        CLASSIC = 0,  // 经典CAN帧
+        FD_NO_BRS,    // CAN FD帧，不启用波特率切换
+        FD_BRS        // CAN FD帧，启用波特率切换
+    };
+
 protected:
     // 通信
     uint32_t m_motorControlMessageID;           // 电机CAN控制消息ID
@@ -61,6 +73,7 @@ protected:
     fp32 m_controllerOutput;
     bool m_controllerOutputPolarity;
     uint16_t m_encoderOffset;
+    CanFrameMode m_canFrameMode; // 当前CAN帧模式
 
 public:
     virtual ~Motor() = default;
@@ -103,6 +116,13 @@ protected:
     Motor(uint32_t canControlID, uint32_t canFeedbackID, Controller *controller, uint16_t encoderOffset = 0);
     virtual bool decodeCanRxMessage(const can_rx_message_t &rxMessage) = 0;
     virtual void convertControllerOutputToMotorControlData()           = 0;
+    /**
+     * @brief 设置CAN帧模式
+     * @param mode CAN帧模式
+     * @note 仅修改控制帧头中的FDFormat和BitRateSwitch，数据长度保持8字节
+     * @note 同一条CAN总线上的所有节点必须使用相同的帧模式
+     */
+    void setCanFrameMode(CanFrameMode mode);
     fp32 updateCurrentRevolutions();
     inline void increaseMotorFeedbackErrorCount();
     inline void clearMotorFeedbackErrorCount();
@@ -160,6 +180,7 @@ using MotorM2006 = MotorM3508;
  * @note 使用前先用达妙电机调试助手查看电机驱动板的PMAX、VMAX、TMAX参数，确保控制板与构造函数中的参数一致，否则会导致数据解包错误
  * @note 请将PMAX值设置位PI(3.1415926), 请将PMAX值设置位PI(3.141593), 重要！！！
  * @note 建议合理设置电机CANTimeout, 以避免电机掉线不受控, 本类会在电机重连后自动清除错误状态并使能电机
+ * @note 支持CAN FD的DM4310/DM4340/DM8009P可通过frameMode选择CLASSIC/FD_NO_BRS/FD_BRS
  * @details 该类实现了Motor类的纯虚函数，用于控制达妙4310电机
  */
 class MotorDM4310 : public Motor
@@ -186,7 +207,8 @@ protected:
     const fp32 PMAX, VMAX, TMAX;
 
 public:
-    MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax, Controller *controller);
+    MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                Controller *controller, CanFrameMode frameMode = CanFrameMode::CLASSIC);
     void setMotorZeroPosition();
 
 protected:
@@ -202,6 +224,18 @@ protected:
  * @note 建议合理设置电机CANTimeout, 以避免电机掉线不受控, 本类会在电机重连后自动清除错误状态并使能电机
  */
 using MotorDM2325 = MotorDM4310;
+
+/**
+ * @brief 达妙DM4340电机类型别名
+ * @note 复用DMJ4310的MIT控制协议和CAN FD帧模式选项
+ */
+using MotorDM4340 = MotorDM4310;
+
+/**
+ * @brief 达妙DM8009P电机类型别名
+ * @note 复用DMJ4310的MIT控制协议和CAN FD帧模式选项
+ */
+using MotorDM8009P = MotorDM4310;
 
 /**
  * @brief 达妙一控四固件电机类

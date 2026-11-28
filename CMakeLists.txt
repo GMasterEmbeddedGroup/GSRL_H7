@@ -54,7 +54,8 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
-    Task/src/tsk_test.cpp
+    # DM4310帧模式测试；如需恢复六电机示例，改回 Task/src/tsk_test.cpp
+    Task/src/tsk_dm4310_test.cpp
 )
 
 # Add include paths

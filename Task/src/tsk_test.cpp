@@ -17,6 +17,12 @@
 #include "drv_uart.h"
 
 /* Define --------------------------------------------------------------------*/
+// 本测试的CAN1同时挂有GM6020（仅经典CAN）和DM4310，因此该宏必须保持0；
+// 实际Gimbal的FDCAN1只挂pitch/yaw 4310时，可在对应任务中改为FD_BRS。
+#ifndef TSK_TEST_USE_FD
+#define TSK_TEST_USE_FD 0
+#endif
+
 // PID控制器参数（所有电机共用，可根据需要为每个电机单独配置）
 SimplePID::PIDParam pidParam = {
     0.0f, // Kp
@@ -32,10 +38,16 @@ SimplePID pid4(SimplePID::PID_POSITION, pidParam);
 SimplePID pid5(SimplePID::PID_POSITION, pidParam);
 SimplePID pid6(SimplePID::PID_POSITION, pidParam);
 
+// DM4310帧模式：同一条总线必须统一
+constexpr Motor::CanFrameMode kDmFrameMode =
+    TSK_TEST_USE_FD ? Motor::CanFrameMode::FD_BRS
+                    : Motor::CanFrameMode::CLASSIC;
+
 // CAN1电机定义：1个GM6020、2个DM4310
-MotorGM6020 motor_6020(1, &pid1);                            // GM6020，ID=1
-MotorDM4310 motor_dm4310_1(1, 0, 3.1415926f, 40, 15, &pid2); // DM4310，ID=2
-MotorDM4310 motor_dm4310_2(2, 3, 3.1415926f, 40, 15, &pid3); // DM4310，ID=3
+// 注意：GM6020仅支持经典CAN，因此本测试默认让DM4310也使用经典帧
+MotorGM6020 motor_6020(1, &pid1);                                            // GM6020，ID=1
+MotorDM4310 motor_dm4310_1(1, 0, 3.1415926f, 40, 15, &pid2, kDmFrameMode); // DM4310，ID=2
+MotorDM4310 motor_dm4310_2(2, 3, 3.1415926f, 40, 15, &pid3, kDmFrameMode); // DM4310，ID=3
 
 // CAN2电机定义：3个M3508
 MotorM3508 motor_3508_1(1, &pid4); // M3508，ID=1
@@ -79,8 +91,10 @@ inline void transmitMotorsControlData();
  */
 extern "C" void test_task(void *argument)
 {
-    // 初始化 BMI088
-    (void)imu.init();
+    // 初始化 BMI088，失败时进入错误处理，避免后续使用无效姿态数据
+    if (!imu.init()) {
+        Error_Handler();
+    }
 
     CAN_Init(&hfdcan1, can1RxCallback);
     CAN_Init(&hfdcan2, can2RxCallback);

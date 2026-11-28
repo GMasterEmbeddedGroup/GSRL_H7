@@ -415,9 +415,10 @@ Motor::Motor(uint32_t canControlID, uint32_t canFeedbackID, Controller *controll
       m_controller(controller),
       m_controllerOutput(0.0f),
       m_controllerOutputPolarity(false),
-      m_encoderOffset(encoderOffset)
+      m_encoderOffset(encoderOffset),
+      m_canFrameMode(CanFrameMode::CLASSIC)
 {
-    // FDCAN Classical模式配置
+    // 默认使用FDCAN Classical模式，支持FD的派生类可在构造函数中切换
     m_motorControlHeader.Identifier          = m_motorControlMessageID;
     m_motorControlHeader.IdType              = FDCAN_STANDARD_ID;
     m_motorControlHeader.TxFrameType         = FDCAN_DATA_FRAME;
@@ -429,6 +430,36 @@ Motor::Motor(uint32_t canControlID, uint32_t canFeedbackID, Controller *controll
     m_motorControlHeader.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
     memset(m_motorControlData, 0, sizeof(m_motorControlData));
     memset(m_motorFeedbackData, 0, sizeof(m_motorFeedbackData));
+}
+
+/**
+ * @brief 设置CAN帧模式
+ * @param mode CAN帧模式
+ * @note 仅修改控制帧头中的FDFormat和BitRateSwitch，数据长度保持8字节
+ * @note 同一条CAN总线上的所有节点必须使用相同的帧模式
+ */
+void Motor::setCanFrameMode(CanFrameMode mode)
+{
+    m_canFrameMode = mode;
+
+    switch (mode) {
+        case CanFrameMode::CLASSIC:
+            m_motorControlHeader.FDFormat      = FDCAN_CLASSIC_CAN;
+            m_motorControlHeader.BitRateSwitch = FDCAN_BRS_OFF;
+            break;
+        case CanFrameMode::FD_NO_BRS:
+            m_motorControlHeader.FDFormat      = FDCAN_FD_CAN;
+            m_motorControlHeader.BitRateSwitch = FDCAN_BRS_OFF;
+            break;
+        case CanFrameMode::FD_BRS:
+            m_motorControlHeader.FDFormat      = FDCAN_FD_CAN;
+            m_motorControlHeader.BitRateSwitch = FDCAN_BRS_ON;
+            break;
+        default:
+            m_motorControlHeader.FDFormat      = FDCAN_CLASSIC_CAN;
+            m_motorControlHeader.BitRateSwitch = FDCAN_BRS_OFF;
+            break;
+    }
 }
 
 /**
@@ -647,9 +678,12 @@ bool MotorM3508::decodeCanRxMessage(const can_rx_message_t &rxMessage)
  * @param vmax 电机最大速度
  * @param tmax 电机最大力矩
  * @param controller 电机绑定控制器
+ * @param frameMode CAN帧模式，默认为经典CAN
  * @note PMAX、VMAX、TMAX需要与电机固件参数一致，PMAX设置为PI(3.141593)
+ * @note 仅DM4310/DM4340/DM8009P等支持CAN FD的电机可使用FD模式
  */
-MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax, Controller *controller)
+MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                         Controller *controller, CanFrameMode frameMode)
     : Motor(dmControlID, dmMasterID, controller, 0),
       m_motorState(DISABLE),
       m_dmEncoderPosition(0.0f),
@@ -658,7 +692,11 @@ MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp3
       m_setZeroPositionFlag(false),
       PMAX(pmax),
       VMAX(vmax),
-      TMAX(tmax) {}
+      TMAX(tmax)
+{
+    // 根据初始化选项配置经典CAN或CAN FD帧头
+    setCanFrameMode(frameMode);
+}
 
 /**
  * @brief 将控制器输出转换为DMJ4310电机CAN控制数据
