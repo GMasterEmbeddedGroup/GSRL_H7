@@ -38,6 +38,7 @@
 // 达妙电机寄存器操作
 #define DM_TEST_BAUD_RID   0x23 // CAN波特率寄存器
 #define DM_TEST_BAUD_5M    9    // 5Mbps对应的寄存器值
+#define DM_TEST_BAUD_1M    4    // 1Mbps(经典CAN,出厂默认)对应的寄存器值
 #define DM_TEST_STORE_RID  0x01 // 保存参数命令使用的RID
 
 /* Typedef -------------------------------------------------------------------*/
@@ -77,6 +78,12 @@ struct Dm4310TestResult {
     volatile uint32_t regCanBr;          // 寄存器35 can_br(CAN波特率码)
     volatile uint32_t regSwVer;          // 寄存器14 软件版本
     volatile uint32_t ccReplyFrames;     // 0xCC反馈请求收到的帧数
+    volatile uint32_t fdDeltaPhase1;     // 阶段1(5M FD)收到的FD反馈帧数
+    volatile uint32_t classicDeltaPhase2;// 阶段2(退回1M经典)收到的经典反馈帧数
+    volatile uint32_t fdDuringClassic;   // 阶段2期间收到的FD帧数(期望0)
+    volatile uint32_t fdDeltaPhase3;     // 阶段3(恢复5M)收到的FD反馈帧数
+    volatile uint32_t canBrAfter1M;      // 退回1M后回读的can_br(期望4)
+    volatile uint32_t canBrAfter5M;      // 恢复5M后回读的can_br(期望9)
 };
 
 /* Variables -----------------------------------------------------------------*/
@@ -164,6 +171,12 @@ static void clearTestResult()
     g_dm4310TestResult.regCanBr          = 0;
     g_dm4310TestResult.regSwVer          = 0;
     g_dm4310TestResult.ccReplyFrames     = 0;
+    g_dm4310TestResult.fdDeltaPhase1     = 0;
+    g_dm4310TestResult.classicDeltaPhase2= 0;
+    g_dm4310TestResult.fdDuringClassic   = 0;
+    g_dm4310TestResult.fdDeltaPhase3     = 0;
+    g_dm4310TestResult.canBrAfter1M      = 0;
+    g_dm4310TestResult.canBrAfter5M      = 0;
 }
 
 /* Function prototypes -------------------------------------------------------*/
@@ -421,6 +434,45 @@ static void damiaoSet5M(void)
 }
 
 /**
+ * @brief 通过CAN帧把DM4310退回1Mbps经典CAN
+ * @note 电机此时可能处于1M/5M FD，但FD节点仍能接收1Mbps经典帧，
+ *       所以配置帧继续用经典格式发送即可；写4后电机立即回到经典模式
+ */
+static void damiaoSet1M(void)
+{
+    printf("Switching DM4310 back to 1Mbps classic...\r\n");
+
+    // 1. 失能(经典帧在两种模式下都有效)
+    for (uint8_t i = 0; i < 3; i++) {
+        damiaoDisable(DM_TEST_CONTROL_ID, false);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    // 2. 写波特率寄存器35(can_br)=4(1Mbps经典)
+    for (uint8_t i = 0; i < 3; i++) {
+        damiaoWriteRegister(DM_TEST_CONTROL_ID, DM_TEST_BAUD_RID, DM_TEST_BAUD_1M, false);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    // 3. 保存到Flash
+    for (uint8_t i = 0; i < 2; i++) {
+        damiaoStoreParameters(DM_TEST_CONTROL_ID, false);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    // 4. 回读can_br，此时电机已回到经典模式，回复也应是经典帧
+    damiaoReadRegister(DM_TEST_CONTROL_ID, DM_TEST_BAUD_RID, false);
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    printf("After 1M write: regReplies=%lu can_br=%lu\r\n",
+           static_cast<unsigned long>(g_dm4310TestResult.regReplyCount),
+           static_cast<unsigned long>(g_dm4310TestResult.regCanBr));
+}
+
+/**
  * @brief 运行一种帧模式的测试
  * @param frameMode 帧模式
  * @param durationMs 测试时长(ms)
@@ -517,20 +569,44 @@ extern "C" void test_task(void *argument)
     // 1) 1Mbps经典帧探测：电机是否响应0x7FF寄存器协议
     damiaoProbeRegisters();
 
-    // 2) 通过CAN帧写 can_br=9，把电机切到5Mbps CAN FD
+    // 2) 写 can_br=9，把电机切到5Mbps CAN FD(电机已是5M时也验证重复写同值是否安全)
     damiaoSet5M();
-
-    // 3) FD_BRS测试(1M仲裁/5M数据)
+    uint32_t fdStart1 = g_dm4310TestResult.fdFrames;
     runTestPhase(Motor::CanFrameMode::FD_BRS, DM_TEST_PHASE_MS);
+    g_dm4310TestResult.fdDeltaPhase1 = g_dm4310TestResult.fdFrames - fdStart1;
 
-    // 4) FD下回读can_br，确认电机是否真的切到FD
+    // 3) 写 can_br=4，退回1Mbps经典CAN
+    damiaoSet1M();
+    g_dm4310TestResult.canBrAfter1M = g_dm4310TestResult.regCanBr;
+    uint32_t classicStart = g_dm4310TestResult.classicFrames;
+    uint32_t fdStart2      = g_dm4310TestResult.fdFrames;
+    runTestPhase(Motor::CanFrameMode::CLASSIC, DM_TEST_PHASE_MS);
+    g_dm4310TestResult.classicDeltaPhase2 = g_dm4310TestResult.classicFrames - classicStart;
+    g_dm4310TestResult.fdDuringClassic    = g_dm4310TestResult.fdFrames - fdStart2;
+
+    // 4) 再写回 can_br=9，恢复5Mbps FD
+    damiaoSet5M();
+    g_dm4310TestResult.canBrAfter5M = g_dm4310TestResult.regCanBr;
+    uint32_t fdStart3 = g_dm4310TestResult.fdFrames;
+    runTestPhase(Motor::CanFrameMode::FD_BRS, DM_TEST_PHASE_MS);
+    g_dm4310TestResult.fdDeltaPhase3 = g_dm4310TestResult.fdFrames - fdStart3;
+
+    // 5) FD下回读can_br，确认最终处于FD模式
     damiaoReadRegister(DM_TEST_CONTROL_ID, DM_TEST_BAUD_RID, true);
     vTaskDelay(pdMS_TO_TICKS(100));
 
-    printf("DM4310 test summary: FD_BRS=%s baudReadbackValid=%lu baudReadback=%lu\r\n",
+    printf("DM4310 test summary: FD_BRS=%s classic=%s baudReadbackValid=%lu baudReadback=%lu\r\n",
            g_dm4310TestResult.fdPass ? "PASS" : "FAIL",
+           g_dm4310TestResult.classicPass ? "PASS" : "FAIL",
            static_cast<unsigned long>(g_dm4310TestResult.baudReadbackValid),
            static_cast<unsigned long>(g_dm4310TestResult.baudReadback));
+    printf("Phases: fd1=%lu classic2=%lu fdInClassic=%lu fd3=%lu canBr1M=%lu canBr5M=%lu\r\n",
+           static_cast<unsigned long>(g_dm4310TestResult.fdDeltaPhase1),
+           static_cast<unsigned long>(g_dm4310TestResult.classicDeltaPhase2),
+           static_cast<unsigned long>(g_dm4310TestResult.fdDuringClassic),
+           static_cast<unsigned long>(g_dm4310TestResult.fdDeltaPhase3),
+           static_cast<unsigned long>(g_dm4310TestResult.canBrAfter1M),
+           static_cast<unsigned long>(g_dm4310TestResult.canBrAfter5M));
     printf("FDCAN status: ECR=0x%lx PSR=0x%lx TXFQS=0x%lx RXF0S=0x%lx rawRx=%lu lastId=0x%lx lastDlc=%lu\r\n",
            static_cast<unsigned long>(g_dm4310TestResult.ecr),
            static_cast<unsigned long>(g_dm4310TestResult.psr),
