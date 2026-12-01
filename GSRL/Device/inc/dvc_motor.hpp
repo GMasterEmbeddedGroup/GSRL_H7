@@ -112,17 +112,20 @@ public:
     int16_t torqueCurrentClosedloopControl(int16_t targetTorqueCurrent);
     fp32 externalClosedloopControl(fp32 setPoint, const fp32 *feedBackData, uint8_t feedBackSize);
 
-protected:
-    Motor(uint32_t canControlID, uint32_t canFeedbackID, Controller *controller, uint16_t encoderOffset = 0);
-    virtual bool decodeCanRxMessage(const can_rx_message_t &rxMessage) = 0;
-    virtual void convertControllerOutputToMotorControlData()           = 0;
     /**
      * @brief 设置CAN帧模式
      * @param mode CAN帧模式
      * @note 仅修改控制帧头中的FDFormat和BitRateSwitch，数据长度保持8字节
      * @note 同一条CAN总线上的所有节点必须使用相同的帧模式
+     * @note 本接口为公共接口：当电机实际波特率被修改后，应用层需调用它同步本对象的帧格式，
+     *       否则会出现"波特率对了但帧格式错了"导致总线bus-off
      */
     void setCanFrameMode(CanFrameMode mode);
+
+protected:
+    Motor(uint32_t canControlID, uint32_t canFeedbackID, Controller *controller, uint16_t encoderOffset = 0);
+    virtual bool decodeCanRxMessage(const can_rx_message_t &rxMessage) = 0;
+    virtual void convertControllerOutputToMotorControlData()           = 0;
     fp32 updateCurrentRevolutions();
     inline void increaseMotorFeedbackErrorCount();
     inline void clearMotorFeedbackErrorCount();
@@ -175,17 +178,29 @@ protected:
 using MotorM2006 = MotorM3508;
 
 /**
- * @brief 达妙DMJ4310电机类
+ * @brief 达妙 CAN FD 电机公共层（协议层）
+ * @note 本类实现达妙CAN FD电机的公共协议，DM4310/DM4340/DM8009P等型号共用：
+ *       - MIT模式控制帧打包（位置/速度/KP/KD/力矩）
+ *       - 反馈帧解析（位置/速度/力矩/温度/状态）
+ *       - 使能、失能、清除错误、设置零点等特殊命令
+ *       - 寄存器读写与CAN波特率切换（配置帧ID=0x7FF，命令字 0x55/0x33/0xAA）
  * @note 请使用达妙电机默认固件，本类基于MIT模式单力矩输出控制帧，其余计算(如PID)在stm32上实现
- * @note 使用前先用达妙电机调试助手查看电机驱动板的PMAX、VMAX、TMAX参数，确保控制板与构造函数中的参数一致，否则会导致数据解包错误
+ * @note 使用前先用达妙电机调试助手查看电机驱动板的PMAX、VMAX、TMAX参数，
+ *       确保控制板与构造函数中的参数一致，否则会导致数据解包错误
  * @note 请将PMAX值设置位PI(3.1415926), 请将PMAX值设置位PI(3.141593), 重要！！！
  * @note 建议合理设置电机CANTimeout, 以避免电机掉线不受控, 本类会在电机重连后自动清除错误状态并使能电机
- * @note 支持CAN FD的DM4310/DM4340/DM8009P可通过frameMode选择CLASSIC/FD_NO_BRS/FD_BRS
- * @details 该类实现了Motor类的纯虚函数，用于控制达妙4310电机
+ * @note 支持CAN FD的型号可通过frameMode选择CLASSIC/FD_NO_BRS/FD_BRS
+ * @note 波特率接口需要FDCAN句柄，构造时传入；未传入时相关接口返回 NO_BUS
+ * @note 波特率切换流程（先检测 → 再切换 → 后校验）由 drv_can 的 CAN_SwitchBaud
+ *       按本类提供的帧计划执行，因此驱动层不包含任何达妙私有协议
+ * @details 本类实现了Motor类的纯虚函数，可在同协议的所有达妙CAN FD电机上直接使用
  */
-class MotorDM4310 : public Motor
+class MotorDamiaoFD : public Motor
 {
 public:
+    /**
+     * @brief 达妙电机状态（取自反馈帧D[0]高4位）
+     */
     enum DMMotorState : uint8_t {
         DISABLE                 = 0x00,
         ENABLE                  = 0x01,
@@ -198,6 +213,30 @@ public:
         OVERLOAD                = 0x0E
     };
 
+    /**
+     * @brief 达妙CAN波特率码值（寄存器0x23）
+     * @note 码值 > 1Mbps（即 >= 2Mbps）时电机进入CAN FD模式
+     */
+    static constexpr uint32_t CAN_BR_1M = 4U; // 1 Mbps（经典CAN，出厂默认）
+    static constexpr uint32_t CAN_BR_5M = 9U; // 5 Mbps（CAN FD，1M仲裁/5M数据）
+
+    /**
+     * @brief 波特率切换计划存储
+     * @note CAN_BaudPlan_t 内部是指针，必须由调用者持有本结构以保证生命周期覆盖执行过程
+     * @note 使用方式：
+     *       @code
+     *       MotorDamiaoFD::BaudPlan plan;
+     *       motor.buildBaudSwitchPlan5M(plan);
+     *       CAN_SwitchBaud(&hfdcan2, &plan.plan);
+     *       @endcode
+     */
+    struct BaudPlan {
+        CAN_Frame_t frames[3];      // 失能帧 / 写码值帧 / 保存帧
+        CAN_FrameStage_t stages[3]; // 三个阶段
+        CAN_Query_t queries[2];     // probe（切换前读取）/ verify（切换后校验）
+        CAN_BaudPlan_t plan;        // 指向上面的数组
+    };
+
 protected:
     DMMotorState m_motorState;
     fp32 m_dmEncoderPosition;
@@ -207,13 +246,63 @@ protected:
     const fp32 PMAX, VMAX, TMAX;
 
 public:
-    MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
-                Controller *controller, CanFrameMode frameMode = CanFrameMode::CLASSIC);
+    MotorDamiaoFD(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                  Controller *controller, CanFrameMode frameMode = CanFrameMode::CLASSIC);
+
+    /**
+     * @brief 设置电机反馈位置零点
+     */
     void setMotorZeroPosition();
+
+    /**
+     * @brief 生成"切换CAN波特率"的完整帧计划
+     * @param targetCode 目标波特率码值（0~9）
+     * @param out 输出：计划存储（由调用者持有）
+     * @return true=生成成功；false=码值越界
+     * @note 本函数只构造协议帧，不发送任何数据，也不依赖任何CAN句柄
+     * @note 计划内容：失能×3 → 写码值×3 → 保存×2；执行时先读当前值，一致则跳过
+     * @note 目标码值 > 1Mbps 时执行成功后，应用层需调用 setCanFrameMode(FD_BRS)；
+     *       否则调用 setCanFrameMode(CLASSIC)
+     */
+    bool buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) const;
+
+    /**
+     * @brief 生成"切换到5Mbps CAN FD"的计划
+     * @param out 输出：计划存储
+     * @return true=生成成功
+     */
+    bool buildBaudSwitchPlan5M(BaudPlan &out) const;
+
+    /**
+     * @brief 生成"切换回1Mbps经典CAN"的计划
+     * @param out 输出：计划存储
+     * @return true=生成成功
+     */
+    bool buildBaudSwitchPlan1M(BaudPlan &out) const;
+
+    /**
+     * @brief 生成"读取当前CAN波特率"的查询描述
+     * @param out 输出：查询描述
+     * @return true=生成成功
+     * @note 本函数只构造协议帧，不发送任何数据；执行请用 CAN_Query
+     */
+    bool buildBaudQuery(CAN_Query_t &out) const;
 
 protected:
     bool decodeCanRxMessage(const can_rx_message_t &rxMessage) override;
     void convertControllerOutputToMotorControlData() override;
+};
+
+/**
+ * @brief 达妙DM4310电机类
+ * @note 直接复用 MotorDamiaoFD 的达妙CAN FD协议实现，无型号特有差异
+ * @note 使用前按该型号的实际参数填写PMAX/VMAX/TMAX
+ */
+class MotorDM4310 : public MotorDamiaoFD
+{
+public:
+    MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                Controller *controller, CanFrameMode frameMode = CanFrameMode::CLASSIC);
 };
 
 /**

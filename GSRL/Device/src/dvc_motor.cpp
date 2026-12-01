@@ -667,23 +667,24 @@ bool MotorM3508::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 }
 
 /******************************************************************************
- *                           DMJ4310电机类实现
+ *                        MotorDamiaoFD电机类实现
  ******************************************************************************/
 
 /**
- * @brief 达妙DMJ4310电机类构造函数, 用于初始化DMJ4310电机参数
- * @param dmControlID DMJ4310电机控制ID
- * @param dmMasterID DMJ4310电机反馈ID
+ * @brief 达妙CAN FD电机公共层构造函数
+ * @param dmControlID 电机CAN ID（接收ID）
+ * @param dmMasterID 电机Master ID（反馈ID）
  * @param pmax 电机最大位置
  * @param vmax 电机最大速度
  * @param tmax 电机最大力矩
  * @param controller 电机绑定控制器
  * @param frameMode CAN帧模式，默认为经典CAN
+ * @param hfdcan 电机所在总线的FDCAN句柄，仅波特率接口需要，可为nullptr
  * @note PMAX、VMAX、TMAX需要与电机固件参数一致，PMAX设置为PI(3.141593)
- * @note 仅DM4310/DM4340/DM8009P等支持CAN FD的电机可使用FD模式
+ * @note 仅支持CAN FD的型号（DM4310/DM4340/DM8009P等）可使用FD模式
  */
-MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
-                         Controller *controller, CanFrameMode frameMode)
+MotorDamiaoFD::MotorDamiaoFD(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                             Controller *controller, CanFrameMode frameMode)
     : Motor(dmControlID, dmMasterID, controller, 0),
       m_motorState(DISABLE),
       m_dmEncoderPosition(0.0f),
@@ -699,10 +700,10 @@ MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp3
 }
 
 /**
- * @brief 将控制器输出转换为DMJ4310电机CAN控制数据
+ * @brief 将控制器输出转换为达妙电机CAN控制数据
  * @note 在转换控制数据前会根据需求先转换特殊电机控制指令如清除错误、使能电机、设置零点
  */
-void MotorDM4310::convertControllerOutputToMotorControlData()
+void MotorDamiaoFD::convertControllerOutputToMotorControlData()
 {
     // 清除电机失联错误
     if (m_motorState == COMMUNICATION_LOST) {
@@ -741,13 +742,13 @@ void MotorDM4310::convertControllerOutputToMotorControlData()
 }
 
 /**
- * @brief 解析DMJ4310电机反馈数据核心函数
+ * @brief 解析MotorDamiaoFD电机反馈数据核心函数
  * @param rxMessage CAN接收消息
  * @return true ID匹配，解析成功
  * @return false ID不匹配，解析失败
  * @note 内部函数, 被decodeCanRxMessageFromQueue或decodeCanRxMessageFromISR调用
  */
-bool MotorDM4310::decodeCanRxMessage(const can_rx_message_t &rxMessage)
+bool MotorDamiaoFD::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 {
     // FDCAN全通过滤器已配置为标准帧，只检查ID是否匹配
     if (rxMessage.header.Identifier != m_motorFeedbackMessageID) return false;
@@ -769,9 +770,213 @@ bool MotorDM4310::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 /**
  * @brief 设置电机反馈位置零点
  */
-void MotorDM4310::setMotorZeroPosition()
+void MotorDamiaoFD::setMotorZeroPosition()
 {
     m_setZeroPositionFlag = true;
+}
+
+/* 达妙寄存器协议常量 ---------------------------------------------------------*/
+namespace {
+constexpr uint32_t kDmConfigFrameId = 0x7FFU; // 寄存器配置帧使用的标准帧ID
+constexpr uint8_t  kDmRegCanBr      = 0x23U;  // CAN波特率寄存器（十进制35）
+constexpr uint8_t  kDmCmdRead       = 0x33U;  // 读寄存器
+constexpr uint8_t  kDmCmdWrite      = 0x55U;  // 写寄存器（改RAM）
+constexpr uint8_t  kDmCmdStore      = 0xAAU;  // 保存参数到Flash
+constexpr uint8_t  kDmStoreRid      = 0x01U;  // 保存命令使用的固定寄存器号
+
+/* 时序常量（数值来源于实测）--------------------------------------------------*/
+constexpr uint8_t  kDmFrameGapMs    = 10U;   // 连续配置帧间隔
+constexpr uint16_t kDmDisableWaitMs = 50U;   // 失能后等待
+constexpr uint16_t kDmSwitchWaitMs  = 200U;  // 写波特率后等待电机完成切换
+constexpr uint16_t kDmStoreWaitMs   = 200U;  // 保存参数后等待
+constexpr uint32_t kDmReadTimeoutMs = 100U;  // 读寄存器超时
+constexpr uint32_t kDmVerifyTimeout = 200U;  // 切换后回读超时
+
+constexpr uint8_t kDmDisableRepeat = 3U; // 失能帧重复次数
+constexpr uint8_t kDmWriteRepeat   = 3U; // 写寄存器重复次数
+constexpr uint8_t kDmStoreRepeat   = 2U; // 保存参数重复次数
+
+/**
+ * @brief 构造一条达妙寄存器配置帧（标准帧、0x7FF、经典CAN、8字节）
+ * @param frame 输出帧
+ * @param motorId 电机CAN ID
+ * @param command 命令字
+ * @param rid 寄存器号
+ * @param value 写入值（小端）
+ */
+void dmBuildConfigFrame(CAN_Frame_t &frame, uint16_t motorId, uint8_t command, uint8_t rid, uint32_t value)
+{
+    CAN_FillClassicTxHeader(&frame.header, kDmConfigFrameId);
+    frame.data[0] = static_cast<uint8_t>(motorId & 0xFFU);
+    frame.data[1] = static_cast<uint8_t>((motorId >> 8) & 0xFFU);
+    frame.data[2] = command;
+    frame.data[3] = rid;
+    frame.data[4] = static_cast<uint8_t>(value & 0xFFU);
+    frame.data[5] = static_cast<uint8_t>((value >> 8) & 0xFFU);
+    frame.data[6] = static_cast<uint8_t>((value >> 16) & 0xFFU);
+    frame.data[7] = static_cast<uint8_t>((value >> 24) & 0xFFU);
+}
+
+/**
+ * @brief 构造达妙失能帧（ID为电机自身ID，数据全FF，末字节FD）
+ * @param frame 输出帧
+ * @param motorId 电机CAN ID
+ */
+void dmBuildDisableFrame(CAN_Frame_t &frame, uint16_t motorId)
+{
+    CAN_FillClassicTxHeader(&frame.header, motorId);
+    for (uint8_t i = 0U; i < 8U; i++) {
+        frame.data[i] = 0xFFU;
+    }
+    frame.data[7] = 0xFDU;
+}
+
+/**
+ * @brief 构造"读寄存器"查询描述
+ * @param query 输出查询描述
+ * @param motorId 电机CAN ID
+ * @param masterId 电机Master ID（回复帧ID）
+ * @param expected 期望值（仅校验阶段使用）
+ * @param timeoutMs 等待回复超时
+ * @note 回复前4字节固定为 ID_L、ID_H、0x33、寄存器号，因此用4字节前缀匹配，
+ *       避免与1kHz反馈帧中随机的 data[2] 误匹配
+ */
+void dmBuildReadQuery(CAN_Query_t &query, uint16_t motorId, uint16_t masterId,
+                      uint32_t expected, uint32_t timeoutMs)
+{
+    const uint8_t idLow  = static_cast<uint8_t>(motorId & 0xFFU);
+    const uint8_t idHigh = static_cast<uint8_t>((motorId >> 8) & 0xFFU);
+
+    CAN_FillClassicTxHeader(&query.query.header, kDmConfigFrameId);
+    query.query.data[0] = idLow;
+    query.query.data[1] = idHigh;
+    query.query.data[2] = kDmCmdRead;
+    query.query.data[3] = kDmRegCanBr;
+    query.query.data[4] = 0x00U;
+    query.query.data[5] = 0x00U;
+    query.query.data[6] = 0x00U;
+    query.query.data[7] = 0x00U;
+
+    query.filter.expectId    = masterId;
+    query.filter.prefixMask  = 0xFFFFFFFFU;
+    query.filter.prefixValue = static_cast<uint32_t>(idLow) |
+                               (static_cast<uint32_t>(idHigh) << 8) |
+                               (static_cast<uint32_t>(kDmCmdRead) << 16) |
+                               (static_cast<uint32_t>(kDmRegCanBr) << 24);
+
+    query.valueOffset = 4U;    // 寄存器值位于回复数据D[4..7]
+    query.valueBytes  = 4U;
+    query.expected    = expected;
+    query.timeoutMs   = timeoutMs;
+}
+} // namespace
+
+/**
+ * @brief 生成"读取当前CAN波特率"的查询描述
+ * @param out 输出：查询描述
+ * @return true=生成成功
+ * @note 本函数只构造协议帧，不发送任何数据，也不依赖任何CAN句柄；
+ *       执行请调用 CAN_Query(hfdcan, &out, &value)
+ */
+bool MotorDamiaoFD::buildBaudQuery(CAN_Query_t &out) const
+{
+    dmBuildReadQuery(out,
+                     static_cast<uint16_t>(m_motorControlMessageID),
+                     static_cast<uint16_t>(m_motorFeedbackMessageID),
+                     0U,
+                     kDmReadTimeoutMs);
+    return true;
+}
+
+/**
+ * @brief 生成"切换到5Mbps CAN FD"的计划
+ * @param out 输出：计划存储
+ * @return true=生成成功
+ * @note 执行成功后请调用 setCanFrameMode(CanFrameMode::FD_BRS) 同步帧格式
+ */
+bool MotorDamiaoFD::buildBaudSwitchPlan5M(BaudPlan &out) const
+{
+    return buildBaudSwitchPlan(CAN_BR_5M, out);
+}
+
+/**
+ * @brief 生成"切换回1Mbps经典CAN"的计划
+ * @param out 输出：计划存储
+ * @return true=生成成功
+ * @note 执行成功后请调用 setCanFrameMode(CanFrameMode::CLASSIC) 同步帧格式
+ */
+bool MotorDamiaoFD::buildBaudSwitchPlan1M(BaudPlan &out) const
+{
+    return buildBaudSwitchPlan(CAN_BR_1M, out);
+}
+
+/**
+ * @brief 生成"切换CAN波特率"的完整帧计划
+ * @param targetCode 目标波特率码值
+ * @param out 输出：计划存储（由调用者持有，内部指针指向 out 自身数组）
+ * @return true=生成成功；false=码值越界
+ *
+ * @note 本函数只构造达妙协议帧，不发送任何数据，也不依赖任何CAN句柄；
+ *       执行由应用层调用 CAN_SwitchBaud(hfdcan, &out.plan) 完成
+ * @note 阶段划分：
+ *       ① 失能   —— 达妙要求保存参数时电机处于Disable状态
+ *       ② 写码值 —— 电机收到后立即切换波特率并重新初始化CAN外设
+ *       ③ 保存   —— 写入Flash，实现掉电保持
+ * @note CAN_SwitchBaud 执行时会先读当前值，与目标一致则直接返回 ALREADY（不发配置帧）
+ */
+bool MotorDamiaoFD::buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) const
+{
+    if (targetCode > CAN_BR_5M) {
+        return false;
+    }
+
+    const uint16_t motorId  = static_cast<uint16_t>(m_motorControlMessageID);
+    const uint16_t masterId = static_cast<uint16_t>(m_motorFeedbackMessageID);
+
+    // ① 失能帧 ×3
+    dmBuildDisableFrame(out.frames[0], motorId);
+    out.stages[0] = {&out.frames[0], 1U, kDmDisableRepeat, kDmFrameGapMs, kDmDisableWaitMs};
+
+    // ② 写波特率寄存器 ×3
+    dmBuildConfigFrame(out.frames[1], motorId, kDmCmdWrite, kDmRegCanBr, targetCode);
+    out.stages[1] = {&out.frames[1], 1U, kDmWriteRepeat, kDmFrameGapMs, kDmSwitchWaitMs};
+
+    // ③ 保存到Flash ×2
+    dmBuildConfigFrame(out.frames[2], motorId, kDmCmdStore, kDmStoreRid, 0U);
+    out.stages[2] = {&out.frames[2], 1U, kDmStoreRepeat, kDmFrameGapMs, kDmStoreWaitMs};
+
+    // 切换前读取当前值（用于"已一致则不改动"），切换后回读校验
+    dmBuildReadQuery(out.queries[0], motorId, masterId, targetCode, kDmReadTimeoutMs);
+    dmBuildReadQuery(out.queries[1], motorId, masterId, targetCode, kDmVerifyTimeout);
+
+    out.plan.probe      = &out.queries[0];
+    out.plan.target     = targetCode;
+    out.plan.stages     = out.stages;
+    out.plan.stageCount = 3U;
+    out.plan.verify     = &out.queries[1];
+
+    return true;
+}
+
+/******************************************************************************
+ *                          MotorDM4310电机类实现
+ ******************************************************************************/
+
+/**
+ * @brief 达妙DM4310电机构造函数
+ * @param dmControlID 电机CAN ID（接收ID）
+ * @param dmMasterID 电机Master ID（反馈ID）
+ * @param pmax 电机最大位置
+ * @param vmax 电机最大速度
+ * @param tmax 电机最大力矩
+ * @param controller 电机绑定控制器
+ * @param frameMode CAN帧模式，默认为经典CAN
+ * @note 本型号直接复用MotorDamiaoFD的协议实现，无额外差异
+ */
+MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+                         Controller *controller, CanFrameMode frameMode)
+    : MotorDamiaoFD(dmControlID, dmMasterID, pmax, vmax, tmax, controller, frameMode)
+{
 }
 
 /******************************************************************************
