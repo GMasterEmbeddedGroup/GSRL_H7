@@ -54,8 +54,8 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
-    # DM4310帧模式测试；如需恢复六电机示例，改回 Task/src/tsk_test.cpp
-    Task/src/tsk_dm4310_test.cpp
+    # 测试任务：达妙CAN FD测试 / 六电机示例，由 tsk_test.cpp 顶部的 TSK_TEST_MODE_DM_CANFD 选择
+    Task/src/tsk_test.cpp
 )
 
 # Add include paths

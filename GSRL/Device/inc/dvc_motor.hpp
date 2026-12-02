@@ -195,7 +195,7 @@ using MotorM2006 = MotorM3508;
  *       按本类提供的帧计划执行，因此驱动层不包含任何达妙私有协议
  * @details 本类实现了Motor类的纯虚函数，可在同协议的所有达妙CAN FD电机上直接使用
  */
-class MotorDamiaoFD : public Motor
+class MotorDamiao : public Motor
 {
 public:
     /**
@@ -225,7 +225,7 @@ public:
      * @note CAN_BaudPlan_t 内部是指针，必须由调用者持有本结构以保证生命周期覆盖执行过程
      * @note 使用方式：
      *       @code
-     *       MotorDamiaoFD::BaudPlan plan;
+     *       MotorDamiao::BaudPlan plan;
      *       motor.buildBaudSwitchPlan5M(plan);
      *       CAN_SwitchBaud(&hfdcan2, &plan.plan);
      *       @endcode
@@ -246,7 +246,7 @@ protected:
     const fp32 PMAX, VMAX, TMAX;
 
 public:
-    MotorDamiaoFD(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+    MotorDamiao(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
                   Controller *controller, CanFrameMode frameMode = CanFrameMode::CLASSIC);
 
     /**
@@ -295,10 +295,10 @@ protected:
 
 /**
  * @brief 达妙DM4310电机类
- * @note 直接复用 MotorDamiaoFD 的达妙CAN FD协议实现，无型号特有差异
+ * @note 直接复用 MotorDamiao 的达妙CAN FD协议实现，无型号特有差异
  * @note 使用前按该型号的实际参数填写PMAX/VMAX/TMAX
  */
-class MotorDM4310 : public MotorDamiaoFD
+class MotorDM4310 : public MotorDamiao
 {
 public:
     MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,

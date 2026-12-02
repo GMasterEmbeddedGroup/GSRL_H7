@@ -667,7 +667,7 @@ bool MotorM3508::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 }
 
 /******************************************************************************
- *                        MotorDamiaoFD电机类实现
+ *                        MotorDamiao电机类实现
  ******************************************************************************/
 
 /**
@@ -683,7 +683,7 @@ bool MotorM3508::decodeCanRxMessage(const can_rx_message_t &rxMessage)
  * @note PMAX、VMAX、TMAX需要与电机固件参数一致，PMAX设置为PI(3.141593)
  * @note 仅支持CAN FD的型号（DM4310/DM4340/DM8009P等）可使用FD模式
  */
-MotorDamiaoFD::MotorDamiaoFD(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
+MotorDamiao::MotorDamiao(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
                              Controller *controller, CanFrameMode frameMode)
     : Motor(dmControlID, dmMasterID, controller, 0),
       m_motorState(DISABLE),
@@ -703,7 +703,7 @@ MotorDamiaoFD::MotorDamiaoFD(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax,
  * @brief 将控制器输出转换为达妙电机CAN控制数据
  * @note 在转换控制数据前会根据需求先转换特殊电机控制指令如清除错误、使能电机、设置零点
  */
-void MotorDamiaoFD::convertControllerOutputToMotorControlData()
+void MotorDamiao::convertControllerOutputToMotorControlData()
 {
     // 清除电机失联错误
     if (m_motorState == COMMUNICATION_LOST) {
@@ -742,13 +742,13 @@ void MotorDamiaoFD::convertControllerOutputToMotorControlData()
 }
 
 /**
- * @brief 解析MotorDamiaoFD电机反馈数据核心函数
+ * @brief 解析MotorDamiao电机反馈数据核心函数
  * @param rxMessage CAN接收消息
  * @return true ID匹配，解析成功
  * @return false ID不匹配，解析失败
  * @note 内部函数, 被decodeCanRxMessageFromQueue或decodeCanRxMessageFromISR调用
  */
-bool MotorDamiaoFD::decodeCanRxMessage(const can_rx_message_t &rxMessage)
+bool MotorDamiao::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 {
     // FDCAN全通过滤器已配置为标准帧，只检查ID是否匹配
     if (rxMessage.header.Identifier != m_motorFeedbackMessageID) return false;
@@ -770,7 +770,7 @@ bool MotorDamiaoFD::decodeCanRxMessage(const can_rx_message_t &rxMessage)
 /**
  * @brief 设置电机反馈位置零点
  */
-void MotorDamiaoFD::setMotorZeroPosition()
+void MotorDamiao::setMotorZeroPosition()
 {
     m_setZeroPositionFlag = true;
 }
@@ -878,7 +878,7 @@ void dmBuildReadQuery(CAN_Query_t &query, uint16_t motorId, uint16_t masterId,
  * @note 本函数只构造协议帧，不发送任何数据，也不依赖任何CAN句柄；
  *       执行请调用 CAN_Query(hfdcan, &out, &value)
  */
-bool MotorDamiaoFD::buildBaudQuery(CAN_Query_t &out) const
+bool MotorDamiao::buildBaudQuery(CAN_Query_t &out) const
 {
     dmBuildReadQuery(out,
                      static_cast<uint16_t>(m_motorControlMessageID),
@@ -894,7 +894,7 @@ bool MotorDamiaoFD::buildBaudQuery(CAN_Query_t &out) const
  * @return true=生成成功
  * @note 执行成功后请调用 setCanFrameMode(CanFrameMode::FD_BRS) 同步帧格式
  */
-bool MotorDamiaoFD::buildBaudSwitchPlan5M(BaudPlan &out) const
+bool MotorDamiao::buildBaudSwitchPlan5M(BaudPlan &out) const
 {
     return buildBaudSwitchPlan(CAN_BR_5M, out);
 }
@@ -905,7 +905,7 @@ bool MotorDamiaoFD::buildBaudSwitchPlan5M(BaudPlan &out) const
  * @return true=生成成功
  * @note 执行成功后请调用 setCanFrameMode(CanFrameMode::CLASSIC) 同步帧格式
  */
-bool MotorDamiaoFD::buildBaudSwitchPlan1M(BaudPlan &out) const
+bool MotorDamiao::buildBaudSwitchPlan1M(BaudPlan &out) const
 {
     return buildBaudSwitchPlan(CAN_BR_1M, out);
 }
@@ -924,7 +924,7 @@ bool MotorDamiaoFD::buildBaudSwitchPlan1M(BaudPlan &out) const
  *       ③ 保存   —— 写入Flash，实现掉电保持
  * @note CAN_SwitchBaud 执行时会先读当前值，与目标一致则直接返回 ALREADY（不发配置帧）
  */
-bool MotorDamiaoFD::buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) const
+bool MotorDamiao::buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) const
 {
     if (targetCode > CAN_BR_5M) {
         return false;
@@ -971,11 +971,11 @@ bool MotorDamiaoFD::buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) cons
  * @param tmax 电机最大力矩
  * @param controller 电机绑定控制器
  * @param frameMode CAN帧模式，默认为经典CAN
- * @note 本型号直接复用MotorDamiaoFD的协议实现，无额外差异
+ * @note 本型号直接复用MotorDamiao的协议实现，无额外差异
  */
 MotorDM4310::MotorDM4310(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp32 vmax, fp32 tmax,
                          Controller *controller, CanFrameMode frameMode)
-    : MotorDamiaoFD(dmControlID, dmMasterID, pmax, vmax, tmax, controller, frameMode)
+    : MotorDamiao(dmControlID, dmMasterID, pmax, vmax, tmax, controller, frameMode)
 {
 }
 
