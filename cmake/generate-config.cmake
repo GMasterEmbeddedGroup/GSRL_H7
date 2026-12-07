@@ -36,8 +36,6 @@ set(CONFIG_ELF_PATH_CMAKE "build/${CONFIG_BUILD_TYPE}/${CONFIG_PROJECT_NAME}.elf
 set(CONFIG_COMPILE_COMMANDS_DIR "build/${CONFIG_BUILD_TYPE}")
 set(CONFIG_TOOLCHAIN_PREFIX "arm-none-eabi-")
 set(CONFIG_TOOLCHAIN_PREFIX_NO_DASH "arm-none-eabi")
-set(CONFIG_OPENOCD_INTERFACE "cmsis-dap.cfg")
-set(CONFIG_OPENOCD_TARGET "stm32f4x.cfg")
 
 # 工具链路径检测
 find_program(ARM_GCC_PATH "${CONFIG_TOOLCHAIN_PREFIX}gcc")
@@ -55,7 +53,7 @@ endif()
 
 # OpenOCD 配置
 set(CONFIG_OPENOCD_INTERFACE "cmsis-dap.cfg")
-set(CONFIG_OPENOCD_TARGET "stm32f4x.cfg")
+set(CONFIG_OPENOCD_TARGET "stm32h7x.cfg")
 find_program(OPENOCD_PATH "openocd")
 
 # 模板和输出目录
