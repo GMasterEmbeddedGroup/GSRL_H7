@@ -592,3 +592,198 @@ inline void BMI088::writeSingleReg(const SPIConfig &spiConfig, uint8_t reg, cons
     HAL_SPI_Transmit(spiConfig.hspi, &txData, 1, 1000);                            // 发送数据
     HAL_GPIO_WritePin(spiConfig.csGPIOGroup, spiConfig.csGPIOPin, GPIO_PIN_SET);   // CS HIGH
 }
+
+/******************************************************************************
+ *                            HI12类实现
+ ******************************************************************************/
+
+/* J1939数据域为小端字节序 */
+static inline int16_t hi12_le_i16(const uint8_t *p)
+{
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static inline int32_t hi12_le_i32(const uint8_t *p)
+{
+    return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                     ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+/**
+ * @brief HI12构造函数
+ * @param canConfig CAN配置(句柄 + J1939节点地址)
+ * @param calibrationInfo 校准信息
+ * @param errorCallback 错误回调函数
+ */
+HI12::HI12(CANConfig canConfig, CalibrationInfo calibrationInfo, ErrorCallback errorCallback)
+    : m_canConfig(canConfig), m_calibrationInfo(calibrationInfo), m_errorCallback(errorCallback),
+      m_errorCode(HI12_NO_ERROR), m_gyroRawData(), m_accelRawData(),
+      m_rollRaw(0), m_pitchRaw(0), m_yawRaw(0), m_compassHeadingDeg(0),
+      m_gyroData(), m_accelData(), m_eulerAngle(), m_lastFeedbackTick(0), m_isConnected(false)
+{
+    uint8_t sa = m_canConfig.nodeId;
+    m_idAccel     = HI12_ID_ACCEL(sa);
+    m_idGyro      = HI12_ID_GYRO(sa);
+    m_idRollPitch = HI12_ID_ROLLPITCH(sa);
+    m_idHeading   = HI12_ID_HEADING(sa);
+}
+
+/**
+ * @brief 初始化HI12
+ * @note 需在CAN_Init()之后调用一次; 本类不配置CAN过滤器, 由drv_can统一放行扩展帧
+ * @retval true 参数合法
+ * @retval false CAN句柄为空
+ */
+bool HI12::init()
+{
+    m_errorCode = HI12_NO_ERROR;
+    if (m_canConfig.hfdcan == nullptr) {
+        handleError(HI12_WRONG_FRAME);
+        return false;
+    }
+    m_gyroRawData  = 0;
+    m_accelRawData = 0;
+    m_gyroData     = 0;
+    m_accelData    = 0;
+    m_eulerAngle   = 0;
+    m_lastFeedbackTick = HAL_GetTick();
+    m_isConnected  = false;
+    return true;
+}
+
+/**
+ * @brief 解析一帧J1939报文
+ * @param rxMessage CAN接收消息
+ * @retval true 是本设备的帧且解析成功
+ * @retval false 非本设备帧(正常情况)
+ */
+bool HI12::decodeCanRxMessage(const can_rx_message_t &rxMessage)
+{
+    const uint8_t *d = rxMessage.data;
+    uint32_t id = rxMessage.header.Identifier;
+
+    if (id == m_idAccel) {
+        m_accelRawData[0] = (fp32)hi12_le_i16(d + 0) * HI12_ACCEL_SEN;
+        m_accelRawData[1] = (fp32)hi12_le_i16(d + 2) * HI12_ACCEL_SEN;
+        m_accelRawData[2] = (fp32)hi12_le_i16(d + 4) * HI12_ACCEL_SEN;
+    } else if (id == m_idGyro) {
+        m_gyroRawData[0] = (fp32)hi12_le_i16(d + 0) * HI12_GYRO_SEN;
+        m_gyroRawData[1] = (fp32)hi12_le_i16(d + 2) * HI12_GYRO_SEN;
+        m_gyroRawData[2] = (fp32)hi12_le_i16(d + 4) * HI12_GYRO_SEN;
+    } else if (id == m_idRollPitch) {
+        m_rollRaw  = (fp32)hi12_le_i32(d + 0) * HI12_ANGLE_SEN;
+        m_pitchRaw = (fp32)hi12_le_i32(d + 4) * HI12_ANGLE_SEN;
+    } else if (id == m_idHeading) {
+        m_compassHeadingDeg = (fp32)hi12_le_i32(d + 0) * 0.001f; // deg [0,360)
+        m_yawRaw            = (fp32)hi12_le_i32(d + 4) * HI12_ANGLE_SEN; // rad
+    } else {
+        return false; // 不是HI12的数据帧, 交给其他设备解析
+    }
+
+    m_lastFeedbackTick = HAL_GetTick();
+    m_isConnected = true;
+    return true;
+}
+
+/**
+ * @brief 从中断回调解析HI12数据
+ * @note 在canxRxCallback()中调用
+ */
+bool HI12::decodeCanRxMessageFromISR(const can_rx_message_t *rxMessage)
+{
+    if (rxMessage == nullptr) return false;
+    if (decodeCanRxMessage(*rxMessage)) {
+        dataCalibration();
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief 从CAN接收队列解析HI12数据
+ * @param rxMessage 队列数组首地址
+ * @param size 队列长度
+ * @note 遍历队列, 命中本设备帧即解析并更新校准数据
+ */
+bool HI12::decodeCanRxMessageFromQueue(const can_rx_message_t *rxMessage, uint8_t size)
+{
+    bool found = false;
+    for (uint8_t i = size; i > 0; i--) {
+        if (decodeCanRxMessage(rxMessage[i - 1])) {
+            found = true;
+        }
+    }
+    if (found) {
+        dataCalibration();
+    } else if (HAL_GetTick() - m_lastFeedbackTick > 100U) {
+        m_isConnected = false;
+    }
+    return found;
+}
+
+/**
+ * @brief 校准数据: 安装误差旋转 + 零偏补偿
+ * @note HI12内部已解算姿态, 欧拉角不做旋转矩阵变换, 直接输出
+ */
+void HI12::dataCalibration()
+{
+    m_gyroData  = m_calibrationInfo.installSpinMatrix * m_gyroRawData + m_calibrationInfo.gyroOffset;
+    m_accelData = m_calibrationInfo.installSpinMatrix * m_accelRawData + m_calibrationInfo.accelOffset;
+    m_eulerAngle = Vector3f(m_rollRaw, m_pitchRaw, m_yawRaw);
+}
+
+/**
+ * @brief 错误处理
+ */
+inline void HI12::handleError(ErrorCode errorCode)
+{
+    m_errorCode = errorCode;
+    if (m_errorCode != HI12_NO_ERROR && m_errorCallback != nullptr) {
+        m_errorCallback(errorCode);
+    }
+}
+
+/**
+ * @brief 获取角速度
+ * @retval 角速度(rad/s)
+ */
+const HI12::Vector3f &HI12::getGyro() const
+{
+    return m_gyroData;
+}
+
+/**
+ * @brief 获取加速度
+ * @retval 加速度(m/s^2)
+ */
+const HI12::Vector3f &HI12::getAccel() const
+{
+    return m_accelData;
+}
+
+/**
+ * @brief 获取欧拉角
+ * @retval 欧拉角(rad): x=roll, y=pitch, z=yaw
+ */
+const HI12::Vector3f &HI12::getEulerAngle() const
+{
+    return m_eulerAngle;
+}
+
+/**
+ * @brief 获取罗盘航向
+ * @retval 航向角(deg, 0~360顺时针)
+ */
+fp32 HI12::getCompassHeading() const
+{
+    return m_compassHeadingDeg;
+}
+
+/**
+ * @brief 判断在线状态
+ * @retval true 最近100ms内收到过数据帧
+ */
+bool HI12::isConnected() const
+{
+    return (HAL_GetTick() - m_lastFeedbackTick <= 100U) && m_isConnected;
+}

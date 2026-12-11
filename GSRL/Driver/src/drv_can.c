@@ -135,9 +135,10 @@ static void can_all_pass_filter_init(FDCAN_HandleTypeDef *hfdcan)
     }
 
     // 配置全局过滤器
+    // 扩展帧(29位)放行到FIFO0: HI12等J1939设备用扩展ID, 电机等标准帧设备按ID匹配不受影响
     if (HAL_FDCAN_ConfigGlobalFilter(hfdcan,
-                                     FDCAN_REJECT,                   // 非匹配标准帧：拒绝
-                                     FDCAN_REJECT,                   // 非匹配扩展帧：拒绝
+                                     FDCAN_REJECT,                   // 非匹配标准帧：拒绝(已有标准帧全通过滤器)
+                                     FDCAN_ACCEPT_IN_RX_FIFO0,       // 非匹配扩展帧：收进FIFO0
                                      FDCAN_REJECT_REMOTE,            // 标准远程帧：拒绝
                                      FDCAN_REJECT_REMOTE) != HAL_OK) // 扩展远程帧：拒绝
     {
