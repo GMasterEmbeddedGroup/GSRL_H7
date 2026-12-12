@@ -630,7 +630,6 @@ extern "C" void test_task(void *argument)
 
         transmitMotorsControlData();
 
-        dr16Remote.decodeRxData();
         dr16Remote.updateEvent();
 
         vTaskDelayUntil(&taskLastWakeTime, 1);
@@ -669,7 +668,9 @@ extern "C" void can2RxCallback(can_rx_message_t *pRxMsg)
 extern "C" void uart5RxCallback(uint8_t *pData, uint16_t Size)
 {
     // 将接收到的DR16遥控器数据传递给遥控器对象
-    dr16Remote.receiveRxDataFromISR(pData);
+    if (HAL_UARTEx_GetRxEventType(&huart5) != HAL_UART_RXEVENT_HT) {
+        dr16Remote.receiveRxDataFromISR(pData, Size);
+    }
 }
 
 /**

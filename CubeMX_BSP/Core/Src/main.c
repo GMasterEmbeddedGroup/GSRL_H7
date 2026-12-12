@@ -23,11 +23,14 @@
 #include "fdcan.h"
 #include "spi.h"
 #include "tim.h"
+#include "rtc.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "drv_uart.h"
+#include <string.h>
 
 /* USER CODE END Includes */
 
@@ -121,7 +124,10 @@ int main(void)
   MX_USART3_UART_Init();
   MX_FDCAN3_Init();
   MX_USART10_UART_Init();
+  MX_RTC_Init();
   /* USER CODE BEGIN 2 */
+  /* .dma_buffers is NOLOAD. Clear UART owners before registering callbacks. */
+  memset(s_uart_manage_objects, 0, sizeof(s_uart_manage_objects));
 
   /* USER CODE END 2 */
 
