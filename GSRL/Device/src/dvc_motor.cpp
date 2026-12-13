@@ -263,6 +263,20 @@ void Motor::openloopControl(fp32 controlValue)
     convertControllerOutputToMotorControlData();
 }
 
+void Motor::setFeedForwardOnce(fp32 feedForward)
+{
+    m_feedForward = feedForward;
+}
+
+void Motor::applyControllerOutputPostProcess()
+{
+    if (m_controllerOutputPolarity) {
+        m_controllerOutput = -m_controllerOutput;
+    }
+    m_controllerOutput += m_feedForward;
+    m_feedForward = 0.0f;
+}
+
 /**
  * @brief 角度闭环控制
  * @return fp32 控制器输出
@@ -273,9 +287,7 @@ fp32 Motor::angleClosedloopControl()
     fp32 angleError      = GSRLMath::normalizeDeltaAngle(m_currentAngle - m_targetAngle);
     fp32 feedBackData[2] = {angleError, m_currentAngularVelocity};
     m_controllerOutput   = m_controller->controllerCalculate(0.0f, feedBackData, 2);
-    if (m_controllerOutputPolarity) {
-        m_controllerOutput = -m_controllerOutput;
-    }
+    applyControllerOutputPostProcess();
     convertControllerOutputToMotorControlData();
     return m_controllerOutput;
 }
@@ -299,9 +311,7 @@ fp32 Motor::angularVelocityClosedloopControl()
 {
     fp32 feedBackData[1] = {m_currentAngularVelocity};
     m_controllerOutput   = m_controller->controllerCalculate(m_targetAngularVelocity, feedBackData, 1);
-    if (m_controllerOutputPolarity) {
-        m_controllerOutput = -m_controllerOutput;
-    }
+    applyControllerOutputPostProcess();
     convertControllerOutputToMotorControlData();
     return m_controllerOutput;
 }
@@ -326,9 +336,7 @@ fp32 Motor::revolutionsClosedloopControl()
 {
     fp32 feedBackData[2] = {m_currentRevolutions, m_currentAngularVelocity};
     m_controllerOutput   = m_controller->controllerCalculate(m_targetRevolutions, feedBackData, 2);
-    if (m_controllerOutputPolarity) {
-        m_controllerOutput = -m_controllerOutput;
-    }
+    applyControllerOutputPostProcess();
     convertControllerOutputToMotorControlData();
     return m_controllerOutput;
 }
@@ -352,9 +360,7 @@ int16_t Motor::torqueCurrentClosedloopControl()
 {
     fp32 feedBackData[1] = {(fp32)m_currentTorqueCurrent};
     m_controllerOutput   = m_controller->controllerCalculate((fp32)m_targetTorqueCurrent, feedBackData, 1);
-    if (m_controllerOutputPolarity) {
-        m_controllerOutput = -m_controllerOutput;
-    }
+    applyControllerOutputPostProcess();
     convertControllerOutputToMotorControlData();
     return m_controllerOutput;
 }
@@ -379,9 +385,7 @@ int16_t Motor::torqueCurrentClosedloopControl(int16_t targetTorqueCurrent)
 fp32 Motor::externalClosedloopControl(fp32 setPoint, const fp32 *feedBackData, uint8_t feedBackSize)
 {
     m_controllerOutput = m_controller->controllerCalculate(setPoint, feedBackData, feedBackSize);
-    if (m_controllerOutputPolarity) {
-        m_controllerOutput = -m_controllerOutput;
-    }
+    applyControllerOutputPostProcess();
     convertControllerOutputToMotorControlData();
     return m_controllerOutput;
 }

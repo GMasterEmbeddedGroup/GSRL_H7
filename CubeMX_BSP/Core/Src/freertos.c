@@ -25,6 +25,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "tsk_microros.h"
 
 /* USER CODE END Includes */
 
@@ -161,6 +162,16 @@ void MX_FREERTOS_Init(void) {
   RefereeTaskHandle = osThreadNew(Referee_Task, NULL, &RefereeTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
+#if GSRL_ENABLE_MICROROS
+  static StaticTask_t microROSControl;
+  static StackType_t microROSStack[4096];
+  const osThreadAttr_t attributes = {
+    .name = "microROS", .priority = osPriorityBelowNormal,
+    .cb_mem = &microROSControl, .cb_size = sizeof(microROSControl),
+    .stack_mem = microROSStack, .stack_size = sizeof(microROSStack),
+  };
+  if (osThreadNew(microROS_main, NULL, &attributes) == NULL) Error_Handler();
+#endif
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
 

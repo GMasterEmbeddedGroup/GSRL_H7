@@ -72,6 +72,8 @@ protected:
     Controller *m_controller; // 符合 Controller 接口的控制器
     fp32 m_controllerOutput;
     bool m_controllerOutputPolarity;
+    fp32 m_feedForward = 0.0f;
+    void applyControllerOutputPostProcess();
     uint16_t m_encoderOffset;
     CanFrameMode m_canFrameMode; // 当前CAN帧模式
 
@@ -101,6 +103,7 @@ public:
     // 控制器相关
     void setController(Controller *controller);
     void setControllerOutputPolarity(bool polarity);
+    void setFeedForwardOnce(fp32 feedForward); // 下一次软件闭环输出反向处理后叠加，随后清零
     void openloopControl(fp32 controlValue);
     fp32 angleClosedloopControl();
     fp32 angleClosedloopControl(fp32 targetAngle);
