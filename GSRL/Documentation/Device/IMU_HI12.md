@@ -14,8 +14,7 @@ HI12B2-MI2-000 是 HiPNUC 的九轴惯导模组，内部已用 AHRS 解算出姿
 
 | 文件 | 说明 |
 |---|---|
-| `Device/inc/Define/def_hi12.h` | J1939 报文 ID、比例因子、单位转换宏 |
-| `Device/inc/dvc_imu.hpp` | 新增 `HI12` 类声明（与 BMI088 并列） |
+| `Device/inc/dvc_imu.hpp` | `HI12` 类声明 + J1939 报文 ID、比例因子宏（与 BMI088 并列） |
 | `Device/src/dvc_imu.cpp` | `HI12` 类实现（J1939 小端解析 + 校准） |
 | `Driver/src/drv_can.c` | `CAN_Init()` 的全局过滤器改为放行扩展帧（29位ID） |
 

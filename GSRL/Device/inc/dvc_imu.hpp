@@ -21,7 +21,6 @@
 #include "alg_pid.hpp"
 #include "drv_can.h"
 #include "Define/def_bmi088.h"
-#include "Define/def_hi12.h"
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -170,13 +169,24 @@ private:
     bool selfTestGyro();
 };
 
+/******************************************************************************
+ *                            HI12 J1939 定义
+ ******************************************************************************/
+/* 帧ID: 0x0CFF[PS][SA], PS=PGN低字节, SA=节点地址(默认8) */
+#define HI12_BUILD_CAN_ID(ps, sa) (0x0CFF0000U | ((uint32_t)(ps) << 8) | (uint32_t)(sa))
+#define HI12_ID_ACCEL(sa)         HI12_BUILD_CAN_ID(0x34U, sa) // 加速度 i16 x 0.00048828 G
+#define HI12_ID_GYRO(sa)          HI12_BUILD_CAN_ID(0x37U, sa) // 角速度 i16 x 0.061035 deg/s
+#define HI12_ID_ROLLPITCH(sa)     HI12_BUILD_CAN_ID(0x3DU, sa) // roll/pitch i32 x 0.001 deg
+#define HI12_ID_HEADING(sa)       HI12_BUILD_CAN_ID(0x41U, sa) // 罗盘航向/原始yaw i32 x 0.001 deg
+
+/* LSB->物理量, J1939数据域小端, 单位对齐工程惯例(rad / rad/s / m/s^2) */
+#define HI12_ACCEL_SEN (0.00048828f * 9.80665f)             // m/s^2 per LSB
+#define HI12_GYRO_SEN  (0.061035f * 0.017453292519943295f)  // rad/s per LSB
+#define HI12_ANGLE_SEN (0.001f * 0.017453292519943295f)     // rad per LSB
+
 /**
- * @brief HI12类 (HiPNUC 超核电子 九轴惯导模组)
- * @details 与BMI088不同, HI12内部已用AHRS解算出姿态, 通过CAN FD以J1939扩展帧直接输出
- *          角速度/加速度/欧拉角, 因此本类不再外部解算, 数据单位与IMU基类保持一致:
- *          角速度 rad/s, 加速度 m/s^2, 欧拉角 rad
- * @details 通信走CAN接收回调, 用法参照达妙电机类: 在can回调里调用decodeCanRxMessageFromISR()
- * @details 注意: drv_can.c 的 CAN_Init() 默认只放行标准帧, 使用HI12前需确认已放行扩展帧
+ * @brief HI12类 (HiPNUC 九轴惯导模组)
+ * @note 内部已解算姿态, 经CAN FD的J1939扩展帧输出, 本类只解析不做AHRS
  */
 class HI12
 {
@@ -185,31 +195,21 @@ public:
     using Matrix33f = GSRLMath::Matrix33f;
 
     enum ErrorCode : uint8_t {
-        HI12_NO_ERROR         = 0x00,
-        HI12_NO_SENSOR        = 0x01, // 超时未收到任何数据帧
-        HI12_WRONG_FRAME      = 0x02, // 帧格式/节点地址不匹配
+        HI12_NO_ERROR    = 0x00,
+        HI12_WRONG_FRAME = 0x01, // CAN句柄为空
     };
     typedef void (*ErrorCallback)(ErrorCode errorCode);
 
-    /**
-     * @brief CAN配置结构体
-     * @note - hfdcan 该HI12所接的FDCAN句柄
-     *       - nodeId J1939节点地址(SA), 出厂默认8, 与帧ID 0x0CFF[PS][SA]对应
-     */
     struct CANConfig {
         FDCAN_HandleTypeDef *hfdcan;
-        uint8_t nodeId;
+        uint8_t nodeId; // J1939节点地址(SA), 默认8
     };
 
-    /**
-     * @brief 校准信息结构体
-     * @note 与BMI088一致: 零偏补偿 + 安装误差旋转矩阵
-     */
     struct CalibrationInfo {
-        Vector3f gyroOffset;         // 陀螺仪零飘补偿(rad/s)
-        Vector3f accelOffset;        // 加速度计零飘补偿(m/s^2)
-        Vector3f magnetOffset;       // 磁力计零飘补偿(保留)
-        Matrix33f installSpinMatrix; // 安装误差修正旋转矩阵
+        Vector3f gyroOffset;         // rad/s
+        Vector3f accelOffset;        // m/s^2
+        Vector3f magnetOffset;       // 保留
+        Matrix33f installSpinMatrix; // 安装误差旋转矩阵
     };
 
 protected:

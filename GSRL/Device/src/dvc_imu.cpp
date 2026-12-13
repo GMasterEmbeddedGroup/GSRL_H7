@@ -597,7 +597,7 @@ inline void BMI088::writeSingleReg(const SPIConfig &spiConfig, uint8_t reg, cons
  *                            HI12类实现
  ******************************************************************************/
 
-/* J1939数据域为小端字节序 */
+/* J1939数据域小端 */
 static inline int16_t hi12_le_i16(const uint8_t *p)
 {
     return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -611,7 +611,7 @@ static inline int32_t hi12_le_i32(const uint8_t *p)
 
 /**
  * @brief HI12构造函数
- * @param canConfig CAN配置(句柄 + J1939节点地址)
+ * @param canConfig CAN配置
  * @param calibrationInfo 校准信息
  * @param errorCallback 错误回调函数
  */
@@ -630,8 +630,8 @@ HI12::HI12(CANConfig canConfig, CalibrationInfo calibrationInfo, ErrorCallback e
 
 /**
  * @brief 初始化HI12
- * @note 需在CAN_Init()之后调用一次; 本类不配置CAN过滤器, 由drv_can统一放行扩展帧
- * @retval true 参数合法
+ * @note 在CAN_Init()之后调用一次
+ * @retval true 成功
  * @retval false CAN句柄为空
  */
 bool HI12::init()
@@ -722,8 +722,8 @@ bool HI12::decodeCanRxMessageFromQueue(const can_rx_message_t *rxMessage, uint8_
 }
 
 /**
- * @brief 校准数据: 安装误差旋转 + 零偏补偿
- * @note HI12内部已解算姿态, 欧拉角不做旋转矩阵变换, 直接输出
+ * @brief 校准数据
+ * @note 欧拉角不做旋转矩阵变换, 直接输出
  */
 void HI12::dataCalibration()
 {
