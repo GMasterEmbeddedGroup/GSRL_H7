@@ -11,7 +11,8 @@
  ******************************************************************************
  */
 /* Includes ------------------------------------------------------------------*/
-#include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "drv_misc.h"
 #include "alg_ahrs.hpp"
 #include "alg_filter.hpp"

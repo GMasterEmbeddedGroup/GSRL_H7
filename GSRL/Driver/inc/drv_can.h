@@ -22,7 +22,8 @@ extern "C" {
 /* Includes ------------------------------------------------------------------*/
 #include "gsrl_common.h"
 #include "fdcan.h"
-#include "cmsis_os.h"
+#include "FreeRTOS.h" // FreeRTOS.h 必须在 queue.h / task.h 之前
+#include "queue.h"
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -46,10 +47,11 @@ typedef void (*CAN_Call_Back)(can_rx_message_t *pRxMsg);
  * @note CAN总线是广播式的，所有节点共享同一对差分线，硬件无法区分"哪一帧是给我的回复"，
  *       因此必须由软件按"帧ID + 载荷内容"识别。本结构体描述这个识别条件。
  * @note prefixMask 为 0 时不检查载荷，只比较帧ID
+ * @note expectId 为 0xFFFFFFFF 时不检查帧ID（只按载荷匹配），用于未知ID的扫描场景
  */
 typedef struct
 {
-    uint32_t expectId;    // 期望回复的标准帧ID
+    uint32_t expectId;    // 期望回复的标准帧ID；0xFFFFFFFF = 不限制
     uint32_t prefixMask;  // 对 data[0..3] 的掩码，0 表示不检查载荷
     uint32_t prefixValue; // 期望的 data[0..3]（按小端拼成 uint32）
 } CAN_ReplyFilter_t;
@@ -160,7 +162,7 @@ typedef enum
 } CAN_SwitchResult_t;
 
 /* Exported constants --------------------------------------------------------*/
-extern osMessageQId canRxQueueHandle;
+extern QueueHandle_t canRxQueueHandle;
 extern CAN_Manage_Object_t s_can_manage_objects[3]; // FDCAN管理对象
 
 /* Exported macro ------------------------------------------------------------*/

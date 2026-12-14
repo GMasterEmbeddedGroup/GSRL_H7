@@ -26,7 +26,7 @@
 /* Typedef -----------------------------------------------------------*/
 
 /* Define ------------------------------------------------------------*/
-osMessageQId canRxQueueHandle;
+QueueHandle_t canRxQueueHandle;
 
 /* Macro -------------------------------------------------------------*/
 
@@ -208,8 +208,8 @@ static bool_t can_request_try_consume(CAN_Manage_Object_t *can_obj, const can_rx
         return false;
     }
 
-    // 帧ID必须匹配
-    if (pRxMsg->header.Identifier != slot->expectId) {
+    // 帧ID必须匹配（0xFFFFFFFF 表示不限制，用于未知ID扫描）
+    if (slot->expectId != 0xFFFFFFFFU && pRxMsg->header.Identifier != slot->expectId) {
         return false;
     }
 
