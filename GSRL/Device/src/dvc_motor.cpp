@@ -704,18 +704,29 @@ MotorDamiao::MotorDamiao(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp3
 }
 
 namespace {
-void dmPackClearFault(uint8_t (&data)[8])
+void dmPackMitCommand(uint8_t (&data)[8], MotorDamiao::MitCommand command)
 {
+    using Command = MotorDamiao::MitCommand;
+    uint8_t opcode;
+    switch (command) {
+        case Command::Disable: opcode = 0xFDU; break;
+        case Command::Enable: opcode = 0xFCU; break;
+        case Command::ClearFault: opcode = 0xFBU; break;
+        case Command::ZeroTorque: {
+            // 位置、速度和力矩取截断后的量程中点，Kp 和 Kd 均为 0。
+            constexpr uint8_t midpoints[8] = {
+                0x7F, 0xFF, 0x7F, 0xF0, 0x00, 0x00, 0x07, 0xFF
+            };
+            memcpy(data, midpoints, sizeof(data));
+            return;
+        }
+        case Command::Query:
+        default: return;
+    }
     memset(data, 0xFF, sizeof(data));
-    data[7] = 0xFBU; // 达妙 MIT 控制协议的清故障命令
+    data[7] = opcode;
 }
 } // namespace
-
-void MotorDamiao::buildClearFaultFrame(CAN_Frame_t &frame) const
-{
-    frame.header = m_motorControlHeader;
-    dmPackClearFault(frame.data);
-}
 
 /**
  * @brief 将控制器输出转换为达妙电机CAN控制数据
@@ -725,13 +736,12 @@ void MotorDamiao::convertControllerOutputToMotorControlData()
 {
     // 清除电机失联错误
     if (m_motorState == COMMUNICATION_LOST) {
-        dmPackClearFault(m_motorControlData);
+        dmPackMitCommand(m_motorControlData, MitCommand::ClearFault);
         return;
     }
     // 使能电机
     if (m_motorState == DISABLE) {
-        memset(m_motorControlData, 0xFF, sizeof(m_motorControlData));
-        m_motorControlData[7] = 0xFC;
+        dmPackMitCommand(m_motorControlData, MitCommand::Enable);
         return;
     }
     // 设置电机零点
@@ -795,7 +805,7 @@ void MotorDamiao::setMotorZeroPosition()
 /* 达妙寄存器协议常量 ---------------------------------------------------------*/
 namespace {
 constexpr uint32_t kDmConfigFrameId = 0x7FFU; // 寄存器配置帧使用的标准帧ID
-constexpr uint8_t  kDmRegCanBr      = 0x23U;  // CAN波特率寄存器（十进制35）
+constexpr uint8_t  kDmCmdStatus    = 0xCCU;  // 查询电机状态
 constexpr uint8_t  kDmCmdRead       = 0x33U;  // 读寄存器
 constexpr uint8_t  kDmCmdWrite      = 0x55U;  // 写寄存器（改RAM）
 constexpr uint8_t  kDmCmdStore      = 0xAAU;  // 保存参数到Flash
@@ -835,20 +845,6 @@ void dmBuildConfigFrame(CAN_Frame_t &frame, uint16_t motorId, uint8_t command, u
 }
 
 /**
- * @brief 构造达妙失能帧（ID为电机自身ID，数据全FF，末字节FD）
- * @param frame 输出帧
- * @param motorId 电机CAN ID
- */
-void dmBuildDisableFrame(CAN_Frame_t &frame, uint16_t motorId)
-{
-    CAN_FillClassicTxHeader(&frame.header, motorId);
-    for (uint8_t i = 0U; i < 8U; i++) {
-        frame.data[i] = 0xFFU;
-    }
-    frame.data[7] = 0xFDU;
-}
-
-/**
  * @brief 构造"读寄存器"查询描述
  * @param query 输出查询描述
  * @param motorId 电机CAN ID
@@ -864,22 +860,15 @@ void dmBuildReadQuery(CAN_Query_t &query, uint16_t motorId, uint16_t masterId,
     const uint8_t idLow  = static_cast<uint8_t>(motorId & 0xFFU);
     const uint8_t idHigh = static_cast<uint8_t>((motorId >> 8) & 0xFFU);
 
-    CAN_FillClassicTxHeader(&query.query.header, kDmConfigFrameId);
-    query.query.data[0] = idLow;
-    query.query.data[1] = idHigh;
-    query.query.data[2] = kDmCmdRead;
-    query.query.data[3] = kDmRegCanBr;
-    query.query.data[4] = 0x00U;
-    query.query.data[5] = 0x00U;
-    query.query.data[6] = 0x00U;
-    query.query.data[7] = 0x00U;
+    const auto reg = MotorDamiao::CAN_BR_REGISTER;
+    MotorDamiao::buildRegisterReadFrame(query.query, motorId, reg);
 
     query.filter.expectId    = masterId;
     query.filter.prefixMask  = 0xFFFFFFFFU;
     query.filter.prefixValue = static_cast<uint32_t>(idLow) |
                                (static_cast<uint32_t>(idHigh) << 8) |
                                (static_cast<uint32_t>(kDmCmdRead) << 16) |
-                               (static_cast<uint32_t>(kDmRegCanBr) << 24);
+                               (static_cast<uint32_t>(reg) << 24);
 
     query.valueOffset = 4U;    // 寄存器值位于回复数据D[4..7]
     query.valueBytes  = 4U;
@@ -887,6 +876,47 @@ void dmBuildReadQuery(CAN_Query_t &query, uint16_t motorId, uint16_t masterId,
     query.timeoutMs   = timeoutMs;
 }
 } // namespace
+
+void MotorDamiao::buildMitCommand(CAN_Frame_t &frame, uint16_t motorId,
+                                  MitCommand command, CanFrameMode mode)
+{
+    if (command == MitCommand::Query) {
+        dmBuildConfigFrame(frame, motorId, kDmCmdStatus, 0U, 0U);
+        frame.header.DataLength = FDCAN_DLC_BYTES_4;
+        return;
+    }
+
+    CAN_FillClassicTxHeader(&frame.header, motorId);
+    if (mode == CanFrameMode::FD_BRS || mode == CanFrameMode::FD_NO_BRS)
+        frame.header.FDFormat = FDCAN_FD_CAN;
+    if (mode == CanFrameMode::FD_BRS)
+        frame.header.BitRateSwitch = FDCAN_BRS_ON;
+
+    dmPackMitCommand(frame.data, command);
+}
+
+void MotorDamiao::buildMitCommand(CAN_Frame_t &frame, MitCommand command) const
+{
+    if (command == MitCommand::Query) {
+        buildMitCommand(frame, static_cast<uint16_t>(m_motorControlMessageID),
+                        command, CanFrameMode::CLASSIC);
+        return;
+    }
+    frame.header = m_motorControlHeader;
+    dmPackMitCommand(frame.data, command);
+}
+
+void MotorDamiao::buildRegisterReadFrame(CAN_Frame_t &frame, uint16_t motorId,
+                                        uint8_t reg)
+{
+    dmBuildConfigFrame(frame, motorId, kDmCmdRead, reg, 0U);
+}
+
+void MotorDamiao::buildBaudWriteFrame(CAN_Frame_t &frame, uint16_t motorId,
+                                      uint32_t baudCode)
+{
+    dmBuildConfigFrame(frame, motorId, kDmCmdWrite, CAN_BR_REGISTER, baudCode);
+}
 
 /**
  * @brief 生成"读取当前CAN波特率"的查询描述
@@ -951,11 +981,12 @@ bool MotorDamiao::buildBaudSwitchPlan(uint32_t targetCode, BaudPlan &out) const
     const uint16_t masterId = static_cast<uint16_t>(m_motorFeedbackMessageID);
 
     // ① 失能帧 ×3
-    dmBuildDisableFrame(out.frames[0], motorId);
+    buildMitCommand(out.frames[0], motorId, MitCommand::Disable,
+                    CanFrameMode::CLASSIC);
     out.stages[0] = {&out.frames[0], 1U, kDmDisableRepeat, kDmFrameGapMs, kDmDisableWaitMs};
 
     // ② 写波特率寄存器 ×3
-    dmBuildConfigFrame(out.frames[1], motorId, kDmCmdWrite, kDmRegCanBr, targetCode);
+    buildBaudWriteFrame(out.frames[1], motorId, targetCode);
     out.stages[1] = {&out.frames[1], 1U, kDmWriteRepeat, kDmFrameGapMs, kDmSwitchWaitMs};
 
     // ③ 保存到Flash ×2
