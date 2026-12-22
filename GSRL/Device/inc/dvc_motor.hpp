@@ -258,6 +258,13 @@ public:
     void setMotorZeroPosition();
 
     /**
+     * @brief 构造达妙 MIT 清故障帧
+     * @note 沿用电机的控制 ID 和帧格式
+     * @param frame 输出帧
+     */
+    void buildClearFaultFrame(CAN_Frame_t &frame) const;
+
+    /**
      * @brief 生成"切换CAN波特率"的完整帧计划
      * @param targetCode 目标波特率码值（0~9）
      * @param out 输出：计划存储（由调用者持有）

@@ -703,6 +703,20 @@ MotorDamiao::MotorDamiao(uint8_t dmControlID, uint8_t dmMasterID, fp32 pmax, fp3
     setCanFrameMode(frameMode);
 }
 
+namespace {
+void dmPackClearFault(uint8_t (&data)[8])
+{
+    memset(data, 0xFF, sizeof(data));
+    data[7] = 0xFBU; // 达妙 MIT 控制协议的清故障命令
+}
+} // namespace
+
+void MotorDamiao::buildClearFaultFrame(CAN_Frame_t &frame) const
+{
+    frame.header = m_motorControlHeader;
+    dmPackClearFault(frame.data);
+}
+
 /**
  * @brief 将控制器输出转换为达妙电机CAN控制数据
  * @note 在转换控制数据前会根据需求先转换特殊电机控制指令如清除错误、使能电机、设置零点
@@ -711,8 +725,7 @@ void MotorDamiao::convertControllerOutputToMotorControlData()
 {
     // 清除电机失联错误
     if (m_motorState == COMMUNICATION_LOST) {
-        memset(m_motorControlData, 0xFF, sizeof(m_motorControlData));
-        m_motorControlData[7] = 0xFB;
+        dmPackClearFault(m_motorControlData);
         return;
     }
     // 使能电机
