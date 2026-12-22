@@ -217,9 +217,53 @@ public:
     };
 
     /**
+     * @brief 由应用状态机显式选择的 MIT 命令
+     */
+    enum class MitCommand : uint8_t {
+        Query, Disable, Enable, ZeroTorque, ClearFault
+    };
+
+    /**
+     * @brief 构造达妙 MIT 命令帧
+     * @note 此接口只组帧，由调用者决定发送时机
+     * @param frame 输出帧
+     * @param motorId 标准电机 CAN ID
+     * @param command 请求发送的命令
+     * @param mode 控制帧格式，状态查询固定使用经典 CAN
+     */
+    static void buildMitCommand(CAN_Frame_t &frame, uint16_t motorId,
+                                MitCommand command, CanFrameMode mode);
+
+    /**
+     * @brief 使用本电机帧头组包，状态查询固定使用经典 CAN
+     * @param frame 输出帧
+     * @param command 请求发送的命令
+     */
+    void buildMitCommand(CAN_Frame_t &frame, MitCommand command) const;
+
+    /**
+     * @brief 生成经典 CAN 的 8 字节寄存器读取帧
+     * @param frame 输出帧
+     * @param motorId 电机 CAN ID
+     * @param reg 达妙寄存器号
+     */
+    static void buildRegisterReadFrame(CAN_Frame_t &frame, uint16_t motorId,
+                                       uint8_t reg);
+
+    /**
+     * @brief 生成写入 RAM 波特率的经典 CAN 帧
+     * @param frame 输出帧
+     * @param motorId 电机 CAN ID
+     * @param baudCode 达妙波特率码值，0 至 CAN_BR_5M
+     */
+    static void buildBaudWriteFrame(CAN_Frame_t &frame, uint16_t motorId,
+                                    uint32_t baudCode);
+
+    /**
      * @brief 达妙CAN波特率码值（寄存器0x23）
      * @note 码值 > 1Mbps（即 >= 2Mbps）时电机进入CAN FD模式
      */
+    static constexpr uint8_t CAN_BR_REGISTER = 0x23U; // 达妙 CAN_BR 寄存器号
     static constexpr uint32_t CAN_BR_1M = 4U; // 1 Mbps（经典CAN，出厂默认）
     static constexpr uint32_t CAN_BR_5M = 9U; // 5 Mbps（CAN FD，1M仲裁/5M数据）
 
